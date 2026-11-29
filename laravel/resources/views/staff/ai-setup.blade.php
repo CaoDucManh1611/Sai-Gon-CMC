@@ -50,7 +50,7 @@ document.getElementById('groq-setup-form').addEventListener('submit', async (eve
     status.className = 'alert alert-info';
     status.textContent = 'Đang kiểm tra kết nối Groq…';
     try {
-        const response = await fetch(event.target.action, { method: 'POST', headers: { Accept: 'application/json' }, body: data });
+        const response = await fetch(event.target.getAttribute('action'), { method: 'POST', headers: { Accept: 'application/json' }, body: data });
         const result = await response.json();
         status.className = response.ok && result.success ? 'alert alert-success' : 'alert alert-warning';
         status.textContent = result.errors?.api_key?.[0] || result.errors?.model?.[0] || result.message || 'Chưa kiểm tra được kết nối. Hãy thử lại.';

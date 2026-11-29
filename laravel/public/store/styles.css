@@ -334,3 +334,5 @@
 .chat-product-body small{font-size:11px;color:var(--muted)}
 .chat-product-link{display:block;padding:10px 12px;border:1px solid var(--line);border-radius:8px;text-align:center;font-size:13px;font-weight:600}
 .chat-product-link:hover{background:var(--deep);color:#fff}
+.assistant-pending{color:var(--muted);font-size:.95rem}
+#assistant-ask-form[aria-busy=true] [data-assistant-submit]{opacity:.65;cursor:wait}

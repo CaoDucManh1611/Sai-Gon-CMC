@@ -3,22 +3,23 @@
     @forelse($customerCredits as $credit)
         @php($remaining = bcsub((string) $credit->amount, (string) ($creditUsed[$credit->id] ?? 0), 2))
         <article class="order-card">
-            <strong>{{ $credit->customer_name }}</strong> · phiếu trả #{{ $credit->return_id }} · còn {{ number_format($remaining, 0, ',', '.') }} ₫
-            @if($credit->status === 'open' && in_array($role, ['accounting', 'admin']))
+            <strong>{{ $credit->customer_name }}</strong> · phiếu trả #{{ $credit->return_id }} · còn {{ \App\Support\UiFormat::money($remaining) }} ₫
+            @if($credit->status === 'open' && auth()->user()->hasPermission('credits.manage'))
                 <form method="post" action="{{ route('staff.customer-credits.use', $credit->id) }}" class="d-flex gap-2 flex-wrap align-items-end mt-2">
                     @csrf
+                    <input type="hidden" name="idempotency_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
                     <label>Hình thức
                         <select class="form-select" name="type" required>
                             <option value="refund">Hoàn tiền</option>
                             <option value="offset">Cấn trừ công nợ</option>
                         </select>
                     </label>
-                    <label>Số tiền<input class="form-control" type="number" name="amount" min="0.01" max="{{ $remaining }}" step="0.01" required></label>
+                    <label>Số tiền<input class="form-control" type="number" name="amount" min="1" max="{{ $remaining }}" step="1" required></label>
                     <label>Đơn cần cấn trừ
                         <select class="form-select" name="debt_id">
                             <option value="">Chỉ chọn khi cấn trừ</option>
                             @foreach($customerDebts->where('customer_id', $credit->customer_id) as $debt)
-                                <option value="{{ $debt->id }}">{{ $debt->code }} · còn {{ number_format($debt->amount - $debt->paid, 0, ',', '.') }} ₫</option>
+                                <option value="{{ $debt->id }}">{{ $debt->code }} · còn {{ \App\Support\UiFormat::money(bcsub((string) $debt->amount, (string) $debt->paid, 2)) }} ₫</option>
                             @endforeach
                         </select>
                     </label>
@@ -37,4 +38,5 @@
     @empty
         <p>Chưa có khoản cần hoàn hoặc cấn trừ.</p>
     @endforelse
+    @if(method_exists($customerCredits, 'links')){{ $customerCredits->links() }}@endif
 </section>

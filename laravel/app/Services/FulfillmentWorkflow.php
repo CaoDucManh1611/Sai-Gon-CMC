@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Support\UiFormat;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -15,6 +16,34 @@ class FulfillmentWorkflow
     private function code(string $prefix, int $id): string
     {
         return $prefix.'-'.now()->format('Y').'-'.str_pad((string) $id, 6, '0', STR_PAD_LEFT);
+    }
+
+    private function validQuantity(int $productId, string $quantity, bool $allowZero = false): bool
+    {
+        if (! preg_match('/^\d+(?:\.\d{1,3})?$/', $quantity)
+            || bccomp($quantity, '0', 3) < ($allowZero ? 0 : 1)
+            || bccomp($quantity, '1000000', 3) > 0) {
+            return false;
+        }
+        $unit = DB::table('products')->where('id', $productId)->value('unit');
+
+        return $unit !== null && (in_array($unit, ['kg', 'm³'], true)
+            || bccomp($quantity, bcadd($quantity, '0', 0), 3) === 0);
+    }
+
+    private function exchangeAvailableStock(int $warehouseId, int $productId): string
+    {
+        DB::table('warehouses')->where('id', $warehouseId)->lockForUpdate()->first();
+        $stock = DB::table('inventory')->where('warehouse_id', $warehouseId)
+            ->where('product_id', $productId)->lockForUpdate()->value('quantity') ?? 0;
+        $reserved = DB::table('order_items')->join('orders', 'orders.id', '=', 'order_items.order_id')
+            ->where('orders.pickup_warehouse_id', $warehouseId)
+            ->whereIn('orders.status', ['awaiting_contract', 'awaiting_payment', 'ready_to_issue'])
+            ->where('order_items.product_id', $productId)->sum('order_items.quantity');
+
+        $available = bcsub((string) $stock, (string) $reserved, 3);
+
+        return bccomp($available, '0', 3) > 0 ? $available : '0';
     }
 
     private function moveStock(int $documentId, int $warehouseId, int $productId, string $change): void
@@ -40,7 +69,7 @@ class FulfillmentWorkflow
     public function proposeStocktake(int $warehouseId, int $productId, int $staffId, string $counted, string $reason): int
     {
         return DB::transaction(function () use ($warehouseId, $productId, $staffId, $counted, $reason) {
-            if (! is_numeric($counted) || bccomp($counted, '0', 3) < 0 || trim($reason) === '') {
+            if (! $this->validQuantity($productId, $counted, true) || trim($reason) === '') {
                 $this->fail('Số lượng kiểm kê hoặc lý do không hợp lệ.');
             }
             $book = DB::table('inventory')->where('warehouse_id', $warehouseId)
@@ -70,7 +99,9 @@ class FulfillmentWorkflow
             if (! $document || $document->type !== 'stocktake' || $document->status !== 'pending') {
                 $this->fail('Biên bản kiểm kê không còn chờ duyệt.');
             }
+            app(ApprovalWorkflow::class)->assertIndependent((int) $document->created_by, $managerId, 'biên bản kiểm kê');
             $item = DB::table('stock_document_items')->where('stock_document_id', $documentId)->first();
+            $content = ['document' => (array) $document, 'items' => $item ? [(array) $item] : []];
             if ($approve) {
                 $book = DB::table('inventory')->where('warehouse_id', $document->warehouse_id)
                     ->where('product_id', $item->product_id)->lockForUpdate()->value('quantity') ?? '0';
@@ -83,6 +114,8 @@ class FulfillmentWorkflow
             DB::table('stock_documents')->where('id', $documentId)->update([
                 'status' => $approve ? 'approved' : 'rejected', 'approved_by' => $managerId, 'updated_at' => now(),
             ]);
+            app(ApprovalWorkflow::class)->recordDecision('stocktake', $documentId, $approve ? 'approved' : 'rejected',
+                'pending', $approve ? 'approved' : 'rejected', $managerId, null, $content);
         });
     }
 
@@ -98,17 +131,17 @@ class FulfillmentWorkflow
                 'requested_by' => $staffId, 'status' => 'pending',
                 'created_at' => now(), 'updated_at' => now(),
             ]);
-            $total = '0.00';
+            $total = '0';
             foreach ($items as $item) {
                 $productId = $item['product_id'] ?? null;
                 $quantity = (string) ($item['quantity'] ?? 0);
                 $price = (string) ($item['unit_price'] ?? -1);
                 if (! DB::table('products')->where('id', $productId)->exists()
-                    || ! is_numeric($quantity) || bccomp($quantity, '0', 3) <= 0
-                    || ! is_numeric($price) || bccomp($price, '0', 2) < 0) {
+                    || ! $this->validQuantity((int) $productId, $quantity)
+                    || ! preg_match('/^\d+(?:\.0+)?$/', $price)) {
                     $this->fail('Dòng nhập hàng không hợp lệ.');
                 }
-                $total = bcadd($total, bcmul($quantity, $price, 2), 2);
+                $total = bcadd($total, UiFormat::lineTotal($price, $quantity), 0);
                 DB::table('purchase_items')->insert([
                     'purchase_order_id' => $id, 'product_id' => $productId,
                     'quantity' => $quantity, 'unit_price' => $price,
@@ -123,12 +156,26 @@ class FulfillmentWorkflow
 
     public function approvePurchaseOrder(int $purchaseId, int $managerId): void
     {
-        $changed = DB::table('purchase_orders')->where('id', $purchaseId)->where('status', 'pending')->update([
-            'status' => 'approved', 'approved_by' => $managerId, 'updated_at' => now(),
-        ]);
-        if (! $changed) {
-            $this->fail('Đề xuất nhập hàng không còn chờ duyệt.');
-        }
+        DB::transaction(function () use ($purchaseId, $managerId) {
+            $purchase = DB::table('purchase_orders')->where('id', $purchaseId)->lockForUpdate()->first();
+            if (! $purchase || $purchase->status !== 'pending') {
+                $this->fail('Đề xuất nhập hàng không còn chờ duyệt.');
+            }
+            app(ApprovalWorkflow::class)->assertIndependent((int) $purchase->requested_by, $managerId, 'đề xuất nhập hàng');
+            $content = [
+                'purchase_order' => (array) $purchase,
+                'items' => DB::table('purchase_items')->where('purchase_order_id', $purchaseId)->orderBy('id')->get()
+                    ->map(fn ($item) => (array) $item)->all(),
+            ];
+            $changed = DB::table('purchase_orders')->where('id', $purchaseId)->where('status', 'pending')->update([
+                'status' => 'approved', 'approved_by' => $managerId, 'updated_at' => now(),
+            ]);
+            if (! $changed) {
+                $this->fail('Đề xuất nhập hàng không còn chờ duyệt.');
+            }
+            app(ApprovalWorkflow::class)->recordDecision('purchase_order', $purchaseId, 'approved',
+                'pending', 'approved', $managerId, null, $content);
+        });
     }
 
     public function receivePurchaseOrder(int $purchaseId, int $staffId, array $received): int
@@ -145,13 +192,13 @@ class FulfillmentWorkflow
                 'status' => 'approved', 'created_at' => now(), 'updated_at' => now(),
             ]);
             DB::table('stock_documents')->where('id', $documentId)->update(['code' => $this->code('PN', $documentId)]);
-            $actualTotal = '0.00';
+            $actualTotal = '0';
             $hasReceived = false;
             $complete = true;
             foreach ($lines as $line) {
                 $quantity = (string) ($received[$line->id] ?? 0);
                 $remaining = bcsub((string) $line->quantity, (string) $line->received_quantity, 3);
-                if (! is_numeric($quantity) || bccomp($quantity, '0', 3) < 0 || bccomp($quantity, $remaining, 3) > 0) {
+                if (! $this->validQuantity((int) $line->product_id, $quantity, true) || bccomp($quantity, $remaining, 3) > 0) {
                     $this->fail('Số lượng nhập thực tế vượt phiếu đặt hàng.');
                 }
                 if (bccomp($quantity, '0', 3) > 0) {
@@ -162,7 +209,14 @@ class FulfillmentWorkflow
                         'created_at' => now(), 'updated_at' => now(),
                     ]);
                     $this->moveStock($documentId, $purchase->warehouse_id, $line->product_id, $quantity);
-                    $actualTotal = bcadd($actualTotal, bcmul($quantity, (string) $line->unit_price, 2), 2);
+                    $previousReceived = (string) $line->received_quantity;
+                    $cumulativeReceived = bcadd($previousReceived, $quantity, 3);
+                    $receiptAmount = bcsub(
+                        UiFormat::lineTotal($line->unit_price, $cumulativeReceived),
+                        UiFormat::lineTotal($line->unit_price, $previousReceived),
+                        0
+                    );
+                    $actualTotal = bcadd($actualTotal, $receiptAmount, 0);
                     DB::table('purchase_items')->where('id', $line->id)->update([
                         'received_quantity' => bcadd((string) $line->received_quantity, $quantity, 3), 'updated_at' => now(),
                     ]);
@@ -205,8 +259,8 @@ class FulfillmentWorkflow
             $purchase = DB::table('purchase_orders')->where('id', $purchaseId)->lockForUpdate()->first();
             $item = DB::table('purchase_items')->where('id', $itemId)->where('purchase_order_id', $purchaseId)->first();
             if (! $purchase || ! in_array($purchase->status, ['approved', 'received'], true) || ! $item
-                || ! in_array($type, ['shortage', 'damaged'], true) || ! is_numeric($quantity)
-                || bccomp($quantity, '0', 3) <= 0 || trim($note) === '') {
+                || ! in_array($type, ['shortage', 'damaged'], true)
+                || ! $this->validQuantity((int) $item->product_id, $quantity) || trim($note) === '') {
                 $this->fail('Thông tin sự vụ nhà cung cấp không hợp lệ.');
             }
             $unreceived = bcsub((string) $item->quantity, (string) $item->received_quantity, 3);
@@ -249,9 +303,8 @@ class FulfillmentWorkflow
                 $this->fail('Kế toán chưa phát lệnh xuất hàng.');
             }
             DB::table('warehouses')->where('id', $warehouseId)->lockForUpdate()->first();
-            $contract = DB::table('contracts')->where('id', $order->contract_id)->first();
             if (($order->fulfillment_method === 'pickup' && $order->pickup_warehouse_id !== $warehouseId)
-                || bccomp((string) $order->paid, (string) ($contract?->deposit_required ?? $order->total), 2) < 0) {
+                || ! app(PaymentScheduleWorkflow::class)->isReleaseEligible($orderId)) {
                 $this->fail('Kho nhận hàng hoặc số tiền đã thanh toán không hợp lệ.');
             }
             if (DB::table('stock_documents')->where('order_id', $orderId)->where('type', 'issue')->where('status', 'approved')->exists()) {
@@ -312,14 +365,17 @@ class FulfillmentWorkflow
         if (trim($recipient) === '') {
             $this->fail('Cần ghi tên người nhận hàng tại kho.');
         }
-        $changed = DB::table('orders')->where('id', $orderId)->where('fulfillment_method', 'pickup')
-            ->where('status', 'ready_to_ship')->update([
-                'status' => 'delivered', 'pickup_recipient' => trim($recipient),
-                'picked_up_by' => $staffId, 'picked_up_at' => now(), 'updated_at' => now(),
-            ]);
-        if (! $changed) {
-            $this->fail('Đơn hàng chưa xuất kho hoặc đã bàn giao.');
-        }
+        DB::transaction(function () use ($orderId, $staffId, $recipient) {
+            $changed = DB::table('orders')->where('id', $orderId)->where('fulfillment_method', 'pickup')
+                ->where('status', 'ready_to_ship')->update([
+                    'status' => 'delivered', 'pickup_recipient' => trim($recipient),
+                    'picked_up_by' => $staffId, 'picked_up_at' => now(), 'updated_at' => now(),
+                ]);
+            if (! $changed) {
+                $this->fail('Đơn hàng chưa xuất kho hoặc đã bàn giao.');
+            }
+            app(PaymentScheduleWorkflow::class)->activateHandoverTerms($orderId);
+        });
     }
 
     public function pickupShipment(int $shipmentId, int $staffId, string $receiver): void
@@ -505,6 +561,9 @@ class FulfillmentWorkflow
                 DB::table('orders')->where('id', $shipment->order_id)->update([
                     'status' => $accepted ? 'delivered' : 'delivery_incident', 'updated_at' => now(),
                 ]);
+                if ($accepted) {
+                    app(PaymentScheduleWorkflow::class)->activateHandoverTerms((int) $shipment->order_id);
+                }
             }
         });
     }
@@ -515,7 +574,7 @@ class FulfillmentWorkflow
             $order = DB::table('orders')->where('id', $orderId)->first();
             $item = DB::table('order_items')->where('order_id', $orderId)->where('product_id', $productId)->first();
             if (! $order || $order->customer_id !== $customerId || ! in_array($order->status, ['delivered', 'delivery_incident'], true) || ! $item
-                || ! is_numeric($quantity) || bccomp($quantity, '0', 3) <= 0 || ! in_array($type, ['return', 'exchange'], true)) {
+                || ! $this->validQuantity($productId, $quantity) || ! in_array($type, ['return', 'exchange'], true)) {
                 $this->fail('Yêu cầu trả hàng không hợp lệ.');
             }
             $already = DB::table('returns')->where('order_id', $orderId)->where('product_id', $productId)
@@ -537,12 +596,14 @@ class FulfillmentWorkflow
 
     public function collectReturn(int $returnId, int $staffId, string $handedOverBy, string $quantity, string $note): void
     {
-        if (trim($handedOverBy) === '' || trim($note) === '' || ! is_numeric($quantity)) {
+        if (trim($handedOverBy) === '' || trim($note) === '') {
             $this->fail('Cần ghi đủ người bàn giao, số lượng và biên bản thu hồi.');
         }
         DB::transaction(function () use ($returnId, $staffId, $handedOverBy, $quantity, $note) {
             $return = DB::table('returns')->where('id', $returnId)->lockForUpdate()->first();
-            if (! $return || $return->status !== 'requested' || bccomp($quantity, (string) $return->quantity, 3) !== 0) {
+            if (! $return || $return->status !== 'requested'
+                || ! $this->validQuantity((int) $return->product_id, $quantity)
+                || bccomp($quantity, (string) $return->quantity, 3) !== 0) {
                 $this->fail('Yêu cầu đổi trả không còn chờ thu hồi hoặc số lượng không khớp.');
             }
             DB::table('returns')->where('id', $returnId)->update([
@@ -553,16 +614,35 @@ class FulfillmentWorkflow
         });
     }
 
-    public function inspectReturn(int $returnId, int $warehouseId, int $staffId, bool $reusable, string $note): void
-    {
-        DB::transaction(function () use ($returnId, $warehouseId, $staffId, $reusable, $note) {
+    public function inspectReturn(
+        int $returnId,
+        int $warehouseId,
+        int $staffId,
+        bool $reusable,
+        string $note,
+        ?string $estimatedAvailableOn = null
+    ): void {
+        DB::transaction(function () use ($returnId, $warehouseId, $staffId, $reusable, $note, $estimatedAvailableOn) {
             $return = DB::table('returns')->where('id', $returnId)->lockForUpdate()->first();
             if (! $return || $return->status !== 'collected') {
                 $this->fail('Giao nhận chưa thu hồi hàng trả hoặc phiếu đã được kiểm tra.');
             }
             $item = DB::table('order_items')->where('order_id', $return->order_id)
-                ->where('product_id', $return->product_id)->first();
-            $credit = bcmul((string) $item->unit_price, (string) $return->quantity, 2);
+                ->where('product_id', $return->product_id)->lockForUpdate()->first();
+            $priorReturns = DB::table('returns')->where('order_id', $return->order_id)
+                ->where('product_id', $return->product_id)->where('type', 'return')
+                ->whereIn('status', ['inspected', 'completed'])->get();
+            $priorQuantity = '0';
+            $priorCredit = '0';
+            foreach ($priorReturns as $priorReturn) {
+                $priorQuantity = bcadd($priorQuantity, (string) $priorReturn->quantity, 3);
+                $priorCredit = bcadd($priorCredit, (string) $priorReturn->credit_amount, 0);
+            }
+            $credit = bcsub(
+                UiFormat::lineTotal($item->unit_price, bcadd($priorQuantity, (string) $return->quantity, 3)),
+                $priorCredit,
+                0
+            );
             if ($reusable) {
                 $documentId = DB::table('stock_documents')->insertGetId([
                     'code' => 'TEMP-'.uniqid(), 'type' => 'return', 'warehouse_id' => $warehouseId,
@@ -585,8 +665,7 @@ class FulfillmentWorkflow
                 'updated_at' => now(),
             ]);
             if ($return->type === 'exchange') {
-                $available = (string) (DB::table('inventory')->where('warehouse_id', $warehouseId)
-                    ->where('product_id', $return->product_id)->value('quantity') ?? 0);
+                $available = $this->exchangeAvailableStock($warehouseId, (int) $return->product_id);
                 if (bccomp($available, (string) $return->quantity, 3) < 0) {
                     $supplier = DB::table('purchase_orders')->join('purchase_items', 'purchase_items.purchase_order_id', '=', 'purchase_orders.id')
                         ->join('suppliers', 'suppliers.id', '=', 'purchase_orders.supplier_id')
@@ -600,7 +679,7 @@ class FulfillmentWorkflow
                     ]]) : null;
                     DB::table('returns')->where('id', $returnId)->update([
                         'restock_purchase_order_id' => $purchaseId,
-                        'estimated_available_on' => now()->addDays(14)->toDateString(),
+                        'estimated_available_on' => $estimatedAvailableOn,
                     ]);
                     if ($purchaseId) {
                         DB::table('purchase_orders')->where('id', $purchaseId)->update([
@@ -618,6 +697,10 @@ class FulfillmentWorkflow
             $return = DB::table('returns')->where('id', $returnId)->lockForUpdate()->first();
             if (! $return || $return->type !== 'exchange' || $return->status !== 'inspected') {
                 $this->fail('Yêu cầu đổi hàng chưa được kho kiểm tra hoặc đã xử lý.');
+            }
+            $available = $this->exchangeAvailableStock($warehouseId, (int) $return->product_id);
+            if (bccomp($available, (string) $return->quantity, 3) < 0) {
+                $this->fail('Tồn kho đã dành cho đơn nhận tại kho khác; không thể xuất hàng thay thế.');
             }
             $documentId = DB::table('stock_documents')->insertGetId([
                 'code' => 'TEMP-'.uniqid(), 'type' => 'exchange_issue', 'warehouse_id' => $warehouseId,
@@ -645,16 +728,20 @@ class FulfillmentWorkflow
         });
     }
 
-    public function requestExchangeRestock(int $returnId, int $supplierId, int $staffId, string $unitPrice): int
-    {
-        return DB::transaction(function () use ($returnId, $supplierId, $staffId, $unitPrice) {
+    public function requestExchangeRestock(
+        int $returnId,
+        int $supplierId,
+        int $staffId,
+        string $unitPrice,
+        ?string $estimatedAvailableOn = null
+    ): int {
+        return DB::transaction(function () use ($returnId, $supplierId, $staffId, $unitPrice, $estimatedAvailableOn) {
             $return = DB::table('returns')->where('id', $returnId)->lockForUpdate()->first();
             if (! $return || $return->type !== 'exchange' || $return->status !== 'inspected'
                 || ! $return->replacement_warehouse_id || $return->restock_purchase_order_id) {
                 $this->fail('Phiếu đổi hàng không còn cần lập đề xuất nhập.');
             }
-            $available = (string) (DB::table('inventory')->where('warehouse_id', $return->replacement_warehouse_id)
-                ->where('product_id', $return->product_id)->value('quantity') ?? 0);
+            $available = $this->exchangeAvailableStock((int) $return->replacement_warehouse_id, (int) $return->product_id);
             if (bccomp($available, (string) $return->quantity, 3) >= 0) {
                 $this->fail('Kho đã đủ hàng đổi; hãy xuất hàng thay thế.');
             }
@@ -664,16 +751,29 @@ class FulfillmentWorkflow
                 'unit_price' => $unitPrice,
             ]]);
             DB::table('purchase_orders')->where('id', $purchaseId)->update(['note' => 'Bổ sung hàng đổi theo phiếu '.$return->code]);
-            DB::table('returns')->where('id', $returnId)->update(['restock_purchase_order_id' => $purchaseId,
-                'estimated_available_on' => now()->addDays(14)->toDateString(), 'updated_at' => now()]);
+            $changes = ['restock_purchase_order_id' => $purchaseId, 'updated_at' => now()];
+            if ($estimatedAvailableOn !== null) {
+                $changes['estimated_available_on'] = $estimatedAvailableOn;
+            }
+            DB::table('returns')->where('id', $returnId)->update($changes);
 
             return $purchaseId;
         });
     }
 
-    public function sendDamagedReturnToSupplier(int $returnId, int $supplierId, int $staffId, string $note): int
-    {
-        return DB::transaction(function () use ($returnId, $supplierId, $staffId, $note) {
+    public function sendDamagedReturnToSupplier(
+        int $returnId,
+        int $supplierId,
+        int $staffId,
+        string $note,
+        bool $responsibilityConfirmed,
+        string $responsibilityEvidence
+    ): int {
+        if (! $responsibilityConfirmed || trim($responsibilityEvidence) === '') {
+            $this->fail('Cần xác nhận trách nhiệm nhà cung cấp và ghi căn cứ đối chiếu trước khi trả hàng.');
+        }
+
+        return DB::transaction(function () use ($returnId, $supplierId, $staffId, $note, $responsibilityEvidence) {
             $return = DB::table('returns')->where('id', $returnId)->lockForUpdate()->first();
             if (! $return || $return->condition !== 'damaged' || ! in_array($return->status, ['inspected', 'completed'], true)
                 || trim($note) === '' || ! DB::table('suppliers')->where('id', $supplierId)->where('active', true)->exists()
@@ -686,6 +786,8 @@ class FulfillmentWorkflow
             $id = DB::table('supplier_returns')->insertGetId([
                 'code' => 'TEMP-'.uniqid(), 'return_id' => $returnId,
                 'supplier_id' => $supplierId, 'recorded_by' => $staffId,
+                'responsibility_confirmed_by' => $staffId, 'responsibility_confirmed_at' => now(),
+                'responsibility_evidence' => trim($responsibilityEvidence),
                 'quantity' => $return->quantity, 'note' => trim($note),
                 'sent_at' => now(), 'created_at' => now(), 'updated_at' => now(),
             ]);
@@ -711,6 +813,15 @@ class FulfillmentWorkflow
             if (bccomp($newAmount, '0', 2) < 0) {
                 $this->fail('Giá trị trả hàng vượt giá trị đơn.');
             }
+            if (bccomp((string) $return->credit_amount, '0', 2) > 0) {
+                app(PaymentScheduleWorkflow::class)->adjustForReturn(
+                    (int) $returnId,
+                    (int) $debt->id,
+                    $accountantId,
+                    (string) $return->credit_amount,
+                    'Giảm nghĩa vụ theo phiếu trả hàng '.$return->code
+                );
+            }
             $previousOverpaid = bccomp((string) $debt->paid, (string) $debt->amount, 2) > 0
                 ? bcsub((string) $debt->paid, (string) $debt->amount, 2) : '0.00';
             $newOverpaid = bccomp((string) $debt->paid, $newAmount, 2) > 0
@@ -727,7 +838,8 @@ class FulfillmentWorkflow
                 ]);
             }
             DB::table('returns')->where('id', $returnId)->update([
-                'status' => 'completed', 'processed_by' => $accountantId, 'updated_at' => now(),
+                'status' => 'completed', 'processed_by' => $accountantId,
+                'completed_at' => now()->format('Y-m-d H:i:s.u'), 'updated_at' => now(),
             ]);
         });
     }

@@ -5,12 +5,13 @@ namespace Tests\Feature;
 use App\Jobs\IndexKnowledgeDocument;
 use App\Models\User;
 use App\Services\RagService;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
+use Tests\RefreshDocumentDatabase as RefreshDatabase;
 use Tests\TestCase;
 
 class RagTest extends TestCase
@@ -44,6 +45,48 @@ class RagTest extends TestCase
             $base.'/points/delete?wait=true' => Http::response(['status' => 'ok']),
             $base.'/points/query' => Http::response(['result' => ['points' => $points]]),
         ]);
+    }
+
+    public function test_demo_imports_all_bundled_knowledge_documents_once(): void
+    {
+        Queue::fake([IndexKnowledgeDocument::class]);
+        Http::preventStrayRequests();
+
+        Artisan::call('rag:import-legacy', ['--index' => true]);
+
+        $expectedDocuments = [
+            'tri-thuc-cmc.md' => [
+                'title' => 'Hướng dẫn khách hàng Sài Gòn CMC',
+                'markdown' => null,
+            ],
+            'sai-gon-cmc-nghiep-vu.md' => [
+                'title' => 'Nghiệp vụ',
+                'markdown' => file_get_contents(resource_path('ai/bundled/sai-gon-cmc-nghiep-vu.md')),
+            ],
+            'sai-gon-cmc-san-pham.md' => [
+                'title' => 'Sản phẩm',
+                'markdown' => file_get_contents(resource_path('ai/bundled/sai-gon-cmc-san-pham.md')),
+            ],
+        ];
+
+        $this->assertSame(3, DB::table('knowledge_documents')->count());
+        foreach ($expectedDocuments as $filename => $expected) {
+            $document = DB::table('knowledge_documents')->where('filename', $filename)->first();
+            $this->assertNotNull($document, $filename);
+            $this->assertSame($expected['title'], $document->title);
+            $this->assertSame('queued', $document->status);
+            $this->assertTrue((bool) $document->active);
+            if ($expected['markdown'] !== null) {
+                $this->assertSame($expected['markdown'], $document->markdown);
+            }
+        }
+        Queue::assertPushed(IndexKnowledgeDocument::class, 3);
+
+        Artisan::call('rag:import-legacy', ['--index' => true]);
+
+        $this->assertSame(3, DB::table('knowledge_documents')->count());
+        Queue::assertPushed(IndexKnowledgeDocument::class, 3);
+        Http::assertNothingSent();
     }
 
     public function test_only_admin_can_upload_and_approve_documents(): void

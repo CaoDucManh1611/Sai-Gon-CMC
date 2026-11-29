@@ -8,11 +8,12 @@
         <p class="page-subtitle">Tra cứu hướng dẫn và sản phẩm CMC. Giá và khối lượng cần được nhân viên xác nhận trong báo giá.</p>
     </div>
     <div class="row pb-5"><div class="col-lg-8">
-        <form method="post" action="{{ route('assistant.ask') }}" class="order-card">
+        <form id="assistant-ask-form" method="post" action="{{ route('assistant.ask') }}" class="order-card">
             @csrf
             <label class="form-label" for="ai-question">Bạn cần tư vấn điều gì?</label>
             <textarea id="ai-question" class="form-control w-100" name="question" rows="5" minlength="3" maxlength="1000" required>{{ old('question', $question ?? '') }}</textarea>
-            <button class="btn-editorial dark mt-3" type="submit">Gửi câu hỏi</button>
+            <button class="btn-editorial dark mt-3" type="submit" data-assistant-submit>Gửi câu hỏi</button>
+            <p class="assistant-pending mt-3 mb-0" data-assistant-pending role="status" aria-live="polite" hidden>Đang tìm hướng dẫn và sản phẩm phù hợp…</p>
         </form>
         @isset($reply)
             <div class="order-card mt-3" role="status">
@@ -24,7 +25,7 @@
                         <div class="chat-product-body">
                             <h3>{{ $product['name'] }}</h3><p>{{ $product['specification'] }}</p>
                             <strong>{{ $product['price'] }}</strong><small>Giá tham khảo · Hình minh họa</small>
-                            <a href="{{ $product['url'] }}" class="chat-product-link">Xem chi tiết sản phẩm →</a>
+                            <a href="{{ $product['url'] }}" class="chat-product-link">Xem chi tiết sản phẩm</a>
                         </div>
                     </article>
                 @endforeach
@@ -38,4 +39,15 @@
         @endisset
     </div></div>
 </div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+    const form = document.getElementById('assistant-ask-form');
+    if (!form) return;
+    form.addEventListener('submit', () => {
+        form.setAttribute('aria-busy', 'true');
+        form.querySelector('[data-assistant-pending]').hidden = false;
+        form.querySelector('[data-assistant-submit]').disabled = true;
+    });
+});
+</script>
 @endsection

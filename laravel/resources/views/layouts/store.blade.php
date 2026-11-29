@@ -3,21 +3,25 @@
 <body><a class="skip-link" href="#main">Bỏ qua điều hướng</a><div class="announcement">Giao hàng linh hoạt cho công trình <span aria-hidden="true">·</span> Tư vấn vật tư theo khối lượng <span aria-hidden="true">·</span> <a href="{{ route('estimate') }}">Dự toán ngay</a></div>
 <header class="site-header" id="siteHeader">
     <div class="container-fluid container-wide topbar">
-        <a class="small-link d-none d-md-inline" href="{{ route('catalog') }}">Tư vấn công trình</a>
         <a class="brand" href="{{ route('home') }}" aria-label="Sài Gòn CMC, về trang chủ"><span class="brand-mark" aria-hidden="true">S</span><span>SÀI GÒN CMC<small>VẬT LIỆU XÂY DỰNG</small></span></a>
         <div class="header-actions">
             @include('layouts.theme-toggle')
             <div class="dropdown account-dropdown">
                 <button class="icon-link account-trigger" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Mở menu tài khoản">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 20c.4-4 3-6 7.5-6s7.1 2 7.5 6"/></svg>
+                    <span class="account-trigger-label">Tài khoản</span>
                 </button>
                 <div class="dropdown-menu dropdown-menu-end account-dropdown-menu">
                     @auth
                         <div class="account-dropdown-head"><span class="eyebrow muted">TÀI KHOẢN</span><strong>{{ auth()->user()->name }}</strong></div>
                         @if(auth()->user()->role === 'customer')
+                            <span class="account-dropdown-section-label">HỒ SƠ MUA HÀNG</span>
+                            <a class="dropdown-item" href="{{ route('my.dashboard') }}">Tổng quan hồ sơ</a>
                             <a class="dropdown-item" href="{{ route('my.quotes') }}">Báo giá của tôi</a>
                             <a class="dropdown-item" href="{{ route('my.contracts') }}">Hợp đồng</a>
                             <a class="dropdown-item" href="{{ route('my.orders') }}">Đơn hàng của tôi</a>
+                            <a class="dropdown-item" href="{{ route('my.transfers.index') }}">Thanh toán chuyển khoản</a>
+                            <span class="account-dropdown-section-label">CÁ NHÂN</span>
                             <a class="dropdown-item" href="{{ route('profile') }}">Thông tin cá nhân</a>
                         @else
                             <a class="dropdown-item" href="{{ route('staff.dashboard') }}">Bảng làm việc</a>
@@ -34,18 +38,25 @@
     </div>
     <div class="container-fluid container-wide nav-row">
         <button class="menu-trigger" type="button" data-bs-toggle="offcanvas" data-bs-target="#siteMenu" aria-controls="siteMenu"><span class="menu-lines" aria-hidden="true"></span><span>Menu</span></button>
-        <nav class="desktop-nav" aria-label="Điều hướng chính"><a href="{{ route('catalog') }}">Sản phẩm</a><a href="{{ route('estimate') }}">Dự toán vật liệu</a></nav>
+        <nav class="desktop-nav" aria-label="Điều hướng chính"><a href="{{ route('catalog') }}">Sản phẩm</a><a href="{{ route('estimate') }}">Dự toán nhanh</a>@auth @if(auth()->user()->role === 'customer')<a href="{{ route('my.orders') }}">Đơn hàng của tôi</a>@endif @endauth</nav>
         <form class="header-search" action="{{ route('catalog') }}" role="search"><label for="searchInput" class="visually-hidden">Tìm sản phẩm</label><input id="searchInput" name="q" type="search" value="{{ request('q') }}" placeholder="Tìm vật liệu cho công trình..."><button type="submit" aria-label="Tìm kiếm"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg></button></form>
     </div>
 </header>
 <div class="offcanvas offcanvas-start site-menu" tabindex="-1" id="siteMenu" aria-labelledby="menuTitle">
     <div class="offcanvas-header site-menu-head"><div><span class="eyebrow muted">Sài Gòn CMC</span><h2 class="offcanvas-title" id="menuTitle">Khám phá vật liệu.</h2></div><button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Đóng menu"></button></div>
     <nav class="offcanvas-body site-menu-body" aria-label="Menu cửa hàng">
-        <span class="site-menu-label">Cửa hàng</span>
+        <span class="site-menu-label">Mua vật liệu</span>
         <a href="{{ route('home') }}">Trang chủ</a>
-        <a href="{{ route('catalog') }}">Tất cả vật liệu</a>
-        <a href="{{ route('estimate') }}">Dự toán công trình</a>
-        <a href="{{ route('cart') }}">Giỏ vật liệu</a>
+        <a href="{{ route('catalog') }}">Sản phẩm</a>
+        <a href="{{ route('estimate') }}">Dự toán nhanh</a>
+        <a href="{{ route('cart') }}">Giỏ hàng</a>
+        @auth
+            @if(auth()->user()->role === 'customer')
+                <span class="site-menu-label">Theo dõi mua hàng</span>
+                <a href="{{ route('my.dashboard') }}">Tổng quan hồ sơ</a>
+                <a href="{{ route('my.orders') }}">Đơn hàng của tôi</a>
+            @endif
+        @endauth
     </nav>
     <div class="site-menu-footer"><span class="eyebrow">Đồng hành cùng công trình</span><p>Chọn đúng vật liệu. Theo dõi từng bước, từ báo giá đến giao nhận.</p></div>
 </div>

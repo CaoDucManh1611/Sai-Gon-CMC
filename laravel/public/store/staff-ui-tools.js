@@ -412,4 +412,18 @@ document.addEventListener('DOMContentLoaded', () => {
         label:panel.querySelector(':scope > h2')?.textContent.trim() || `Mục ${index + 1}`,
         panel,
     })));
+    document.querySelectorAll('[data-open-shipment]').forEach((link) => {
+        link.addEventListener('click', (event) => {
+            const target = document.getElementById(link.hash.slice(1));
+            if (!target) return;
+            event.preventDefault();
+            document.querySelector('#orders .staff-filter-clear')?.click();
+            target.hidden = false;
+            target.open = true;
+            link.closest('.order-card')?.after(target);
+            target.scrollIntoView({block: 'nearest'});
+            target.querySelector('input:not([type="hidden"])')?.focus({preventScroll: true});
+        });
+    });
+
 });

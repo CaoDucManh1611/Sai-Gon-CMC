@@ -4,6 +4,32 @@ namespace App\Support;
 
 class UiFormat
 {
+    public static function money(int|float|string|null $value): string
+    {
+        $decimal = bcadd(is_float($value) ? sprintf('%.2F', $value) : (string) ($value ?? 0), '0', 2);
+        $negative = bccomp($decimal, '0', 2) < 0;
+        $absolute = $negative ? bcsub('0', $decimal, 2) : $decimal;
+        [$whole, $fraction] = explode('.', $absolute);
+        if ($fraction[0] >= '5') {
+            $whole = bcadd($whole, '1', 0);
+        }
+        if ($negative && bccomp($whole, '0', 0) > 0) {
+            $whole = '-'.$whole;
+        }
+
+        return preg_replace('/\B(?=(\d{3})+(?!\d))/', '.', $whole);
+    }
+
+    public static function lineTotal(int|float|string $unitPrice, int|float|string $quantity): string
+    {
+        return bcadd(bcmul((string) $unitPrice, (string) $quantity, 3), '0.500', 0);
+    }
+
+    public static function quantityStep(string $unit): string
+    {
+        return in_array($unit, ['m³', 'kg'], true) ? '0.001' : '1';
+    }
+
     public static function quantity(int|float|string|null $value): string
     {
         $formatted = number_format((float) ($value ?? 0), 3, ',', '.');
@@ -23,6 +49,9 @@ class UiFormat
         return [
             'requested' => 'Chờ xử lý', 'draft' => 'Bản nháp', 'sent' => 'Đã gửi',
             'accepted' => 'Đã chấp nhận', 'pending' => 'Chờ duyệt',
+            'confirmed' => 'Khách đã xác nhận', 'disputed' => 'Khách báo chênh lệch',
+            'customer_confirmation' => 'Khách xác nhận', 'customer_dispute' => 'Khách báo chênh lệch',
+            'accounting_resolution' => 'Kế toán ghi cách xử lý',
             'pending_approval' => 'Chờ phê duyệt', 'approved' => 'Đã duyệt',
             'rejected' => 'Đã từ chối', 'changes_requested' => 'Yêu cầu chỉnh sửa',
             'signed' => 'Đã ký', 'cancelled' => 'Đã hủy',

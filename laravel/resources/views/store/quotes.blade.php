@@ -19,7 +19,7 @@
                         <a class="order-product" href="{{ route('product',$item->product_id) }}"><span class="material-image {{ $item->image_path }}" role="img" aria-label="Ảnh minh họa {{ $item->name }}"></span><span>{{ $item->name }} × {{ \App\Support\UiFormat::quantity($item->quantity) }}</span></a>
                     @endforeach
                 </div>
-                <div class="order-total"><strong>{{ number_format($quote->total,0,',','.') }} ₫</strong><a class="quote-view" href="{{ route('my.quote',$quote->id) }}">Xem báo giá</a></div>
+                <div class="order-total"><strong>{{ \App\Support\UiFormat::money($quote->total) }} ₫</strong><a class="quote-view" href="{{ route('my.quote',$quote->id) }}">Xem báo giá</a></div>
             </div>
             @if($quote->status === 'requested')
                 <div class="quote-actions">

@@ -1,0 +1,18 @@
+SAI GON CMC - HUONG DAN CHAY
+
+1. Cai Docker Desktop cho Windows, hoan tat thiet lap Linux containers/WSL2.
+2. Giai nen TOAN BO file ZIP/RAR ra thu muc. Khong chay BAT ngay trong cua so WinRAR.
+3. Nhan dup CHAY-HE-THONG.bat. Neu Docker da cai nhung dang tat, BAT se thu mo Docker.
+4. Cho den khi hien Da khoi dong ban demo va trinh duyet tu mo.
+
+Lan dau can Internet de tai image, thu vien va mo hinh AI. Khong can cai PHP, Node hay MongoDB rieng.
+Tai khoan: demo_customer, demo_sales, demo_manager, demo_accounting, demo_warehouse, demo_delivery, demo_admin.
+Mat khau chung: CmcDemo!2026
+
+Dung he thong: mo Terminal tai thu muc, chay CHAY-HE-THONG.bat stop.
+Dong cua so BAT sau khi khoi dong khong tu dung dich vu Docker.
+Du lieu tren may duoc giu trong Docker volumes. Khong xoa volumes neu muon giu du lieu.
+Goi nay tao du lieu demo moi tren may thay; khong kem don hang/tep tai len/API key tu may sinh vien.
+Khong di chuyen hay xoa laravel/.env sau khi da su dung; APP_KEY can de doc ban backup da ma hoa.
+AI Groq can cau hinh API key rieng; RAG cuc bo can tai xong mo hinh va lap chi muc.
+Neu co loi, cua so giu lai thong bao de kiem tra. Xem them DEMO-GUIDE.md.
